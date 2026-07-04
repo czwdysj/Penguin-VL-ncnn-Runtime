@@ -1,0 +1,14 @@
+torch
+torchvision
+transformers==4.51.3
+accelerate
+pillow
+numpy
+sentencepiece
+protobuf
+safetensors
+opencv-python-headless
+decord
+einops
+ffmpeg-python
+imageio
