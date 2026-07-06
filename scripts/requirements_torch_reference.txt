@@ -1,3 +1,4 @@
+# 文件用途：记录 PyTorch 参考推理、pnnx 转换和 ncnn Python 验证所需的 Python 依赖。
 torch
 torchvision
 transformers==4.51.3
@@ -12,3 +13,5 @@ decord
 einops
 ffmpeg-python
 imageio
+pnnx==20260526
+ncnn==1.0.20260526

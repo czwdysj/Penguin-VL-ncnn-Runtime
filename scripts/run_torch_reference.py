@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the original Penguin-VL model and save a reproducible reference case.
+"""文件用途：运行原始 Penguin-VL PyTorch 模型，保存 ncnn 移植用的可复现参考结果。
 
 This script is the first alignment target for the ncnn port.  It keeps the
 input image, question, token ids, multimodal shapes, generated ids, and final
@@ -172,9 +172,9 @@ def install_flash_attn_varlen_fallback() -> None:
             if q.shape[1] != k.shape[1]:
                 if q.shape[1] % k.shape[1] != 0:
                     raise ValueError(f"Cannot expand KV heads from {k.shape[1]} to {q.shape[1]}")
-                repeat = q.shape[1] // k.shape[1]
-                k = k.repeat_interleave(repeat, dim=1)
-                v = v.repeat_interleave(repeat, dim=1)
+                repeat = int(q.size(1) // k.size(1))
+                k = torch.cat([k] * repeat, dim=1)
+                v = torch.cat([v] * repeat, dim=1)
             out = F.scaled_dot_product_attention(
                 q,
                 k,
