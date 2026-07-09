@@ -195,3 +195,278 @@ models/ncnn/penguinvl_2b/
 5. 准备 PR。
    - 如果代码主要接入 `ncnn_llm`，PR 目标模块应是 `ncnn_llm` 的模型示例或多模态模型支持目录。
    - PR 前必须提供转换脚本、构建命令、输入样例、误差说明和最终输出。
+
+## C++ runtime 当前状态
+
+已经新增并验证 C++ 视觉侧 runtime：
+
+```text
+tools/penguinvl_vision_runtime.cpp
+CMakeLists.txt
+scripts/dump_cpp_runtime_inputs.py
+scripts/dump_split_vision_reference.py
+docs/cpp_runtime_ncnn_llm.md
+```
+
+构建命令：
+
+```bash
+cd /home/czw1/ncnn_learn/Penguin-VL-ncnn
+cmake -S . -B build/runtime
+cmake --build build/runtime -j2
+```
+
+当前 C++ 程序已在 ncnn 端顺序跑通：
+
+```text
+vision_embedding -> layer0..layer27 -> vision_norm -> projector
+```
+
+对 `assets/ncnn_icon.png` 对应的 runtime 输入，C++ 输出的 projector image embedding 为 `[324, 2048]`。和 split PyTorch reference 对齐结果：
+
+```text
+max_abs=0.000261306763
+mean_abs=1.55828738e-05
+allclose_atol_1e_2_rtol_1e_2=true
+```
+
+当前还不能声称已经完成完整 C++ 文本生成，因为本地还没有 Penguin-VL Qwen3 LLM decoder 的 ncnn_llm 资产：
+
+```text
+embed.ncnn.param/bin
+decoder.ncnn.param/bin
+lm_head 或 proj_out.ncnn.param/bin
+model.json
+tokenizer 配置
+```
+
+PyTorch 完整参考输出仍为：
+
+```text
+new_token_ids = [99487, 20412, 2073, 99729, 55807, 151645]
+decoded_text = 这个是“喜欢”。
+```
+
+详细记录见：
+
+```text
+docs/cpp_runtime_ncnn_llm.md
+```
+
+## ncnn_llm bring-up 当前状态
+
+已经按外部依赖目录规范把 ncnn_llm 相关内容放在：
+
+```text
+third_party/ncnn_llm/
+```
+
+其中官方 Qwen3 示例模型已经下载到：
+
+```text
+third_party/ncnn_llm/assets/qwen3_0.6b/
+```
+
+该目录包含 `model.json`、`vocab.txt`、`merges.txt`、`qwen3_embed_token.ncnn.*`、`qwen3_decoder.ncnn.*`、`qwen3_proj_out.ncnn.param`，总大小约 `2.3G`。`third_party/ncnn_llm/` 已加入 `.gitignore`，不提交官方模型权重或第三方源码 checkout。
+
+本地已安装 xmake：
+
+```text
+/home/czw1/.local/bin/xmake
+```
+
+原 `futz12/ncnn_llm` 不再可用，当前已经改用 `nihui/ncnn_llm`，clone 信息：
+
+```text
+remote = https://github.com/nihui/ncnn_llm.git
+commit = f2f29e4
+```
+
+已经完成：
+
+```bash
+cd /home/czw1/ncnn_learn/Penguin-VL-ncnn/third_party/ncnn_llm
+/home/czw1/.local/bin/xmake f -m release -y
+/home/czw1/.local/bin/xmake build llm_ncnn_run
+/home/czw1/.local/bin/xmake build qwen3_smoke
+```
+
+本地新增了一个最小 C++ smoke 程序：
+
+```text
+third_party/ncnn_llm/examples/qwen3_smoke.cpp
+```
+
+它已经用官方 `qwen3_0.6b` 在 CPU 上跑通 C++ 文本推理链路，实际输出：
+
+```text
+NCNN is a neural network library for Python that provides efficient and scalable implementations of deep learning models.
+```
+
+注意：这句话本身对 ncnn 的描述不完全准确，但足以证明 ncnn_llm 的 C++ 链路已经跑通。后续重点是把 Penguin-VL 的 vision projector 输出接入 ncnn_llm prefill。
+
+详细记录见：
+
+```text
+docs/ncnn_llm_bringup.md
+```
+## 2026-07-09 当前端到端 prefill 结果
+
+文件用途：记录当前已经跑通的 ncnn 端到端路径、验证命令、关键修复点和剩余工作。
+
+当前已经完成一个可运行的 C++ prefill runtime：
+
+```text
+tools/penguinvl_end_to_end_runtime.cpp
+```
+
+该程序完成的链路是：
+
+```text
+runtime_inputs/penguinvl_ncnn_icon/*.npy
+-> ncnn vision_embedding
+-> ncnn vision layer0..layer27
+-> ncnn vision_norm
+-> ncnn projector
+-> image token embedding 注入 prompt
+-> ncnn Qwen3 LLM layer0..layer27
+-> ncnn norm
+-> ncnn lm_head
+-> argmax first token
+```
+
+构建命令：
+
+```bash
+cd /home/czw1/ncnn_learn/Penguin-VL-ncnn
+cmake -S . -B build/runtime -DNCNN_ROOT=third_party/ncnn-20260526-ubuntu-2404
+cmake --build build/runtime -j2 --target penguinvl_end_to_end_runtime
+```
+
+完整 ncnn 路径验证命令：
+
+```bash
+cd /home/czw1/ncnn_learn/Penguin-VL-ncnn
+./build/runtime/penguinvl_end_to_end_runtime \
+  models/ncnn/penguinvl_2b \
+  runtime_inputs/penguinvl_ncnn_icon \
+  1
+```
+
+当前输出结果：
+
+```text
+vision_projector: w=2048 h=324 first=3.55406952
+llm_embed: dims=2 w=2048 h=346 first=0.00668335
+ncnn_first_token_id=99487
+torch_first_token_id=99487
+first_token_match=true
+```
+
+PyTorch 参考输出仍是：
+
+```text
+new_token_ids = [99487, 20412, 2073, 99729, 55807, 151645]
+decoded_text = 这个是“喜欢”。
+```
+
+也就是说，当前 ncnn C++ 端已经完成了和 PyTorch 输入一致的 prefill 首 token 对齐；首 token id `99487` 一致。当前还没有实现完整 autoregressive generate/KV cache 循环，所以 ncnn 端尚未直接输出完整句子 `这个是“喜欢”。`。
+
+本轮修复的关键问题：
+
+1. LLM layer 不能使用 `ncnnoptimize` 后的 `.opt.ncnn.param`。优化后的 param 会把 attention scale 和 mask add 融合成错误的 `Eltwise` 表达，导致 layer0 就出现明显误差，layer24 之后还可能段错误。现在 `scripts/package_llm_ncnn_final.sh` 打包未优化的 `*.ncnn.param/bin`。
+2. 手写 `embed/lm_head` 的 `.ncnn.bin` 必须在权重数据前写入 4 字节 little-endian tag。之前直接写裸 float，ncnn 读取权重错位，导致 embedding 首元素从 PyTorch 的 `0.00668335` 变成 `0.02062988`。现在 `scripts/export_penguinvl_embed_lmhead_ncnn.py` 已补 `0x00000000` tag。
+3. `lm_head` 的 Gemm param 中 `constantA` 必须是 0，`constantB` 必须是 1；A 是运行时 hidden，B 才是常量 tied embedding weight。
+4. 视觉侧拆分路径和原始 PyTorch vision encoder 的 projector 输出仍存在数值差异，当前对首 token 没有改变最终 argmax。完整 fixed vision encoder 已尝试导出，但 ncnn 运行会段错误，因此暂时保留拆分视觉路径。
+
+新增验证工具：
+
+```text
+tools/penguinvl_llm_layer_probe.cpp
+tools/ncnn_one_input_probe.cpp
+scripts/run_llm_split_reference.py
+```
+
+已验证的关键中间结论：
+
+```text
+LLM layer0 单层: max_abs=2.2888184e-05
+LLM layer24 单层: max_abs=0.00045394897
+使用 PyTorch projected_image_features 注入时:
+  ncnn_first_token_id=99487
+  torch_first_token_id=99487
+  first_token_match=true
+完整 ncnn vision + ncnn LLM 时:
+  ncnn_first_token_id=99487
+  torch_first_token_id=99487
+  first_token_match=true
+```
+
+下一步工作：
+
+1. 把当前 prefill runtime 改造成 ncnn_llm 风格的 decoder 接口，接入 KV cache。
+2. 实现 greedy generate 循环，逐 token 生成 `[99487, 20412, 2073, 99729, 55807, 151645]`。
+3. 继续处理视觉侧和原始 PyTorch projector 输出的数值差异，目标是 projector tensor 也和 PyTorch reference 对齐。
+## 2026-07-09 decode 阶段完成结果
+
+文件用途：记录 ncnn C++ 端 full-prefill greedy decode 已经完成，并和 PyTorch 参考 token 序列逐 token 对齐。
+
+核心文件仍是：
+
+```text
+tools/penguinvl_end_to_end_runtime.cpp
+```
+
+当前实现的是 correctness-first 的 full-prefill decode，不是 KV cache decode。每一步生成流程如下：
+
+```text
+step0: prompt -> LLM full prefill -> token0
+step1: prompt + token0 -> LLM full prefill -> token1
+step2: prompt + token0 + token1 -> LLM full prefill -> token2
+...
+```
+
+这种方式会重复计算历史 token，速度慢，但能先验证 ncnn 转换后的 vision、projector、embedding、decoder、norm、lm_head 能完整复现 PyTorch 的贪心生成结果。
+
+验证命令：
+
+```bash
+cd /home/czw1/ncnn_learn/Penguin-VL-ncnn
+cmake --build build/runtime -j2 --target penguinvl_end_to_end_runtime
+./build/runtime/penguinvl_end_to_end_runtime \
+  models/ncnn/penguinvl_2b \
+  runtime_inputs/penguinvl_ncnn_icon \
+  1
+```
+
+当前完整 ncnn vision + ncnn LLM 输出：
+
+```text
+decode_step=0 ncnn_token_id=99487 torch_token_id=99487 match=true
+decode_step=1 ncnn_token_id=20412 torch_token_id=20412 match=true
+decode_step=2 ncnn_token_id=2073 torch_token_id=2073 match=true
+decode_step=3 ncnn_token_id=99729 torch_token_id=99729 match=true
+decode_step=4 ncnn_token_id=55807 torch_token_id=55807 match=true
+decode_step=5 ncnn_token_id=151645 torch_token_id=151645 match=true
+ncnn_new_token_ids=[99487, 20412, 2073, 99729, 55807, 151645]
+torch_new_token_ids=[99487, 20412, 2073, 99729, 55807, 151645]
+decode_all_match=true
+```
+
+PyTorch tokenizer 对这组 token 的参考解码文本是：
+
+```text
+这个是“喜欢”。
+```
+
+当前难点和处理方式：
+
+1. 当前 LLM ncnn layer 是固定长度 `seq_len=346` 的 full-attention 图，不包含 KV cache 输入输出。为了先完成结果验证，decode 阶段采用 full-prefill 重算，而不是立即改成 ncnn_llm 式 KV cache。
+2. 每轮 decode 都要重新把 prompt token、已生成 token、image token embedding 组装成完整 hidden，再跑 28 层 decoder。实现上通过 `generated` 数组记录历史输出，并在每轮重建 `token_ids`。
+3. 当前只在 C++ 端比较 token id；文本 decode 仍使用 PyTorch tokenizer 的参考结果。后续接 ncnn_llm 时再统一 tokenizer 和 KV cache generate。
+
+后续若要进入 PR 级 runtime，应继续做：
+
+```text
+full-prefill decode -> KV cache decode -> ncnn_llm model.json/runtime 接入
+```

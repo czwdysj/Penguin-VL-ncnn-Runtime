@@ -1,6 +1,24 @@
+# 文件用途：忽略本项目可再生成的大模型产物、验证输出、缓存和本地依赖。
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+third_party/ncnn-*/
+third_party/ncnn_llm/
+
+# Generated validation outputs and model conversion artifacts.
+# Keep scripts/docs/configs in git; regenerate these files locally.
+models/
+reference_outputs/
+runtime_inputs/
+downloads/
+build/
+*.log
+*.npy
+*.npz
+*.pt
+*.pth
+*.onnx
+*.safetensors
