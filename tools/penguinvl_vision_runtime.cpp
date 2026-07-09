@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -156,6 +157,16 @@ static void load_net(ncnn::Net& net, const std::string& param_path, const std::s
         throw std::runtime_error("load_model failed: " + bin_path);
 }
 
+static int count_vision_layers(const std::string& model_dir)
+{
+    int count = 0;
+    while (std::filesystem::exists(std::filesystem::u8path(model_dir + "/vision_layers/layer" + std::to_string(count) + ".ncnn.param")))
+        count++;
+    if (count == 0)
+        throw std::runtime_error("no vision layer files found under " + model_dir + "/vision_layers");
+    return count;
+}
+
 static ncnn::Mat run_one(ncnn::Net& net, const ncnn::Mat& in0, const char* output_name = "out0")
 {
     ncnn::Extractor ex = net.create_extractor();
@@ -263,13 +274,14 @@ int main(int argc, char** argv)
         const ncnn::Mat pixel_values = mat_from_npy_2d(load_npy_float32(pixel_path));
         const ncnn::Mat rope_cos = mat_from_npy_2d(load_npy_float32(rope_cos_path));
         const ncnn::Mat rope_sin = mat_from_npy_2d(load_npy_float32(rope_sin_path));
+        const int vision_layer_count = count_vision_layers(model_dir);
 
         ncnn::Net embedding;
         load_net(embedding, model_dir + "/vision_embedding.ncnn.param", model_dir + "/vision_embedding.ncnn.bin", threads);
         ncnn::Mat hidden = squeeze_single_channel(run_one(embedding, pixel_values));
         std::printf("vision_embedding out dims=%d w=%d h=%d c=%d total=%zu\n", hidden.dims, hidden.w, hidden.h, hidden.c, hidden.total());
 
-        for (int i = 0; i < 28; i++)
+        for (int i = 0; i < vision_layer_count; i++)
         {
             ncnn::Net layer;
             const std::string prefix = model_dir + "/vision_layers/layer" + std::to_string(i);

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -23,6 +24,12 @@ struct Int64Array
 {
     std::vector<int> shape;
     std::vector<int64_t> data;
+};
+
+struct LlmShape
+{
+    int max_seq_len = 0;
+    int head_dim = 0;
 };
 
 static std::string read_file(const std::string& path)
@@ -115,6 +122,55 @@ static ncnn::Mat mat_from_float_2d(const FloatArray& a)
     ncnn::Mat m(a.shape[1], a.shape[0]);
     std::memcpy(m, a.data.data(), a.data.size() * sizeof(float));
     return m;
+}
+
+static bool file_exists(const std::string& path)
+{
+    return std::filesystem::exists(std::filesystem::u8path(path));
+}
+
+static int count_numbered_files(const std::string& pattern_prefix, const std::string& pattern_suffix)
+{
+    int count = 0;
+    while (file_exists(pattern_prefix + std::to_string(count) + pattern_suffix))
+        count++;
+    return count;
+}
+
+static int count_numbered_dirs(const std::string& pattern_prefix)
+{
+    int count = 0;
+    while (std::filesystem::is_directory(std::filesystem::u8path(pattern_prefix + std::to_string(count))))
+        count++;
+    return count;
+}
+
+static int parse_param_int(const std::string& line, const std::string& key)
+{
+    const size_t pos = line.find(key);
+    if (pos == std::string::npos) return -1;
+    const char* start = line.c_str() + pos + key.size();
+    char* end = nullptr;
+    const long value = std::strtol(start, &end, 10);
+    if (end == start) return -1;
+    return (int)value;
+}
+
+static LlmShape parse_llm_shape_from_layer0(const std::string& param_path)
+{
+    std::ifstream in(param_path);
+    if (!in) throw std::runtime_error("failed to open " + param_path);
+
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.find("Reshape") == std::string::npos) continue;
+        const int head_dim = parse_param_int(line, "0=");
+        const int seq_len = parse_param_int(line, "2=");
+        if (head_dim > 0 && seq_len > 0)
+            return {seq_len, head_dim};
+    }
+    throw std::runtime_error("failed to infer LLM seq_len/head_dim from " + param_path);
 }
 
 static void configure_net(ncnn::Net& net, int threads)
@@ -272,7 +328,14 @@ int main(int argc, char** argv)
         const std::string input_dir = argv[2];
         const int threads = argc >= 4 ? std::atoi(argv[3]) : 2;
         const bool use_ref_image = argc >= 5 && std::string(argv[4]) == "--use-ref-image";
-        const int seq_len = 346;
+        const int vision_layer_count = count_numbered_files(model_dir + "/vision_layers/layer", ".ncnn.param");
+        const int llm_layer_count = count_numbered_dirs(model_dir + "/llm/layers/layer");
+        if (vision_layer_count <= 0) throw std::runtime_error("no vision layer files found");
+        if (llm_layer_count <= 0) throw std::runtime_error("no llm layer directories found");
+        const LlmShape llm_shape = parse_llm_shape_from_layer0(model_dir + "/llm/layers/layer0/layer.ncnn.param");
+        const int seq_len = llm_shape.max_seq_len;
+        const int head_dim = llm_shape.head_dim;
+        const float rope_theta = 1000000.f;
 
         std::fprintf(stderr, "[stage] load runtime npy\n");
         const ncnn::Mat pixel_values = mat_from_float_2d(load_npy_float32(input_dir + "/pixel_values.npy"));
@@ -299,7 +362,7 @@ int main(int argc, char** argv)
             ncnn::Net embedding;
             load_net(embedding, model_dir + "/vision_embedding.ncnn.param", model_dir + "/vision_embedding.ncnn.bin", threads);
             ncnn::Mat hidden = run_one(embedding, pixel_values);
-            for (int i = 0; i < 28; i++)
+            for (int i = 0; i < vision_layer_count; i++)
             {
                 std::fprintf(stderr, "[stage] vision layer %d\n", i);
                 ncnn::Net layer;
@@ -319,8 +382,8 @@ int main(int argc, char** argv)
         std::printf("vision_projector: w=%d h=%d first=%.8f\n", image_embeds.w, image_embeds.h, image_embeds[0]);
 
         std::fprintf(stderr, "[stage] make text rope/mask\n");
-        const ncnn::Mat rope_cos = make_text_rope(seq_len, 128, 1000000.f);
-        const ncnn::Mat rope_sin = make_text_rope_sin(seq_len, 128, 1000000.f);
+        const ncnn::Mat rope_cos = make_text_rope(seq_len, head_dim, rope_theta);
+        const ncnn::Mat rope_sin = make_text_rope_sin(seq_len, head_dim, rope_theta);
         const ncnn::Mat causal_mask = make_causal_mask(seq_len);
 
         std::vector<int> generated;
@@ -332,10 +395,16 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "[stage] decode step %d decode_pos %d\n", step, decode_pos);
 
             std::vector<int> token_ids(seq_len, 0);
+            std::vector<unsigned char> is_image_position(seq_len, 0);
+            for (int64_t pos64 : image_pos_arr.data)
+            {
+                if (pos64 < 0 || pos64 >= seq_len) throw std::runtime_error("image token position is outside seq_len");
+                is_image_position[(int)pos64] = 1;
+            }
             for (int i = 0; i < prompt_len; i++)
             {
                 int id = (int)input_ids_arr.data[i];
-                if (id == 151669) id = 0;
+                if (is_image_position[i]) id = 0;
                 token_ids[i] = id;
             }
             for (int i = 0; i < (int)generated.size(); i++)
@@ -358,13 +427,15 @@ int main(int argc, char** argv)
             }
 
             std::fprintf(stderr, "[stage] step %d inject image embeds\n", step);
+            if (hidden.w != image_embeds.w)
+                throw std::runtime_error("image embedding hidden size does not match text hidden size");
             for (int i = 0; i < (int)image_pos_arr.data.size(); i++)
             {
                 const int pos = (int)image_pos_arr.data[i];
-                std::memcpy(hidden.row(pos), image_embeds.row(i), 2048 * sizeof(float));
+                std::memcpy(hidden.row(pos), image_embeds.row(i), (size_t)hidden.w * sizeof(float));
             }
 
-            for (int i = 0; i < 28; i++)
+            for (int i = 0; i < llm_layer_count; i++)
             {
                 std::fprintf(stderr, "[stage] step %d llm layer %d\n", step, i);
                 ncnn::Net layer;
@@ -385,8 +456,8 @@ int main(int argc, char** argv)
                 hidden = run_one(norm, hidden);
             }
 
-            ncnn::Mat last_hidden(2048);
-            std::memcpy(last_hidden, hidden.row(decode_pos), 2048 * sizeof(float));
+            ncnn::Mat last_hidden(hidden.w);
+            std::memcpy(last_hidden, hidden.row(decode_pos), (size_t)hidden.w * sizeof(float));
             ncnn::Mat logits;
             {
                 std::fprintf(stderr, "[stage] step %d lm_head\n", step);
