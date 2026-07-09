@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# 文件用途：从仓库根目录启动已构建的 Penguin-VL ncnn 推理程序。
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EXE="$ROOT/build/linux-native/penguinvl"
+
+if [[ ! -x "$EXE" ]]; then
+  echo "penguinvl executable not found: $EXE" >&2
+  echo "build it first:" >&2
+  echo "  cmake -S . -B build/linux-native -DNCNN_ROOT=third_party/ncnn-20260526-ubuntu-2404" >&2
+  echo "  cmake --build build/linux-native -j2" >&2
+  exit 1
+fi
+
+exec "$EXE" "$@"

@@ -2,7 +2,7 @@
 # 文件用途：从 pnnx 转换目录中提取最终 .opt.ncnn.param/.bin，并打包到 models/ncnn/penguinvl_2b。
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SRC="$ROOT/models/pnnx/penguinvl_2b"
 DST="$ROOT/models/ncnn/penguinvl_2b"
 

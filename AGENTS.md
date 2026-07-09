@@ -157,15 +157,15 @@ git status --short --branch
 
 本项目不把验证输出、模型转换产物、中间张量、日志和大模型权重提交到 git。后续新增文件时按以下边界处理：
 
-1. 保留并提交有用的工程文件：`scripts/` 下的可复现脚本、`docs/` 下的说明文档、`assets/` 下必要的小型示例资源、依赖清单、CMake/源码/配置文件。
+1. 保留并提交有用的工程文件：`tools/` 下的可复现脚本、`README.md` 下的说明文档、`assets/` 下必要的小型示例资源、依赖清单、CMake/源码/配置文件。
 2. 默认忽略验证和转换产物：`models/`、`reference_outputs/`、`downloads/`、`*.log`、`*.npy`、`*.npz`、`*.pt`、`*.pth`、`*.onnx`、`*.safetensors`。
-3. 默认忽略第三方大依赖和官方模型权重：`third_party/ncnn-*/`、`third_party/ncnn_llm/`。如果需要记录 ncnn_llm 的源码版本、模型文件或验证结论，只写入 `docs/`，不提交源码 checkout、`.git` 目录或模型 `.bin`。
+3. 默认忽略第三方大依赖和官方模型权重：`third_party/ncnn-*/`、`third_party/ncnn_llm/`。如果需要记录 ncnn_llm 的源码版本、模型文件或验证结论，只写入 `README.md`，不提交源码 checkout、`.git` 目录或模型 `.bin`。
 4. 如果需要说明某个验证结果，只把命令、关键 shape、误差指标和结论写入文档，不提交实际输出张量或大二进制文件。
 5. 如果确实需要提交一个小型 fixture，必须先确认它不是模型权重、不是可重新生成的大文件，并在最终回复中说明为什么需要保留。
 
 ## 文档语言规则
 
-本项目所有说明文档默认使用中文编写，包括 `docs/` 下的 Markdown 文档、项目说明、开发记录、验证记录和排错记录。后续新增或修改文档时遵守以下规则：
+本项目所有说明文档默认使用中文编写，包括 `README.md` 下的 Markdown 文档、项目说明、开发记录、验证记录和排错记录。后续新增或修改文档时遵守以下规则：
 
 1. 正文、标题、步骤说明、结论和排错解释必须使用中文。
 2. 命令、路径、文件名、模型名、API 名称、依赖包名、代码标识符和日志原文可以保留英文。
@@ -174,4 +174,4 @@ git status --short --branch
 
 ## runtime_inputs 忽略规则
 
-`runtime_inputs/` 下的 C++ runtime 输入张量、split reference 和其他 `.npy` 验证产物均为可再生成文件，不提交到 git。需要保留结果时，只把命令、shape、误差指标和结论写入 `docs/`。
+`runtime_inputs/` 下的 C++ runtime 输入张量、split reference 和其他 `.npy` 验证产物均为可再生成文件，不提交到 git。需要保留结果时，只把命令、shape、误差指标和结论写入 `README.md`。

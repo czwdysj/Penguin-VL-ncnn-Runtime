@@ -7,9 +7,10 @@ __pycache__/
 .ruff_cache/
 third_party/ncnn-*/
 third_party/ncnn_llm/
+docs/
 
 # Generated validation outputs and model conversion artifacts.
-# Keep scripts/docs/configs in git; regenerate these files locally.
+# Keep source, tools, configs, README, and small sample assets in git; regenerate these files locally.
 models/
 reference_outputs/
 runtime_inputs/
