@@ -1,5 +1,5 @@
 // 文件用途：实现 PNG 解码、bicubic resize、归一化、patch flatten 和 vision RoPE 生成。
-#include "image_processor.h"
+#include "core/image_processor.h"
 
 #include <algorithm>
 #include <cmath>
@@ -54,6 +54,7 @@ static ImageRgb load_png_rgb(const std::string& path)
     int interlace = 0;
     std::vector<unsigned char> idat;
 
+    // 只解析推理需要的 IHDR/IDAT/IEND；CRC 校验暂不做，输入错误由后续解码失败暴露。
     size_t pos = 8;
     while (pos + 12 <= bytes.size())
     {
@@ -93,6 +94,7 @@ static ImageRgb load_png_rgb(const std::string& path)
     std::vector<unsigned char> recon((size_t)height * stride);
     for (int y = 0; y < height; y++)
     {
+        // PNG scanline filter 需要用左、上、左上像素恢复真实 RGB/RGBA 数据。
         const unsigned char filter = raw[(stride + 1) * (size_t)y];
         const unsigned char* src = raw.data() + (stride + 1) * (size_t)y + 1;
         unsigned char* dst = recon.data() + stride * (size_t)y;
@@ -151,6 +153,7 @@ static ImageRgb resize_bicubic_rgb(const ImageRgb& src, int out_w, int out_h)
 
     for (int y = 0; y < out_h; y++)
     {
+        // 和 PyTorch processor 对齐：按像素中心映射坐标，再用 bicubic 权重采样。
         const float fy = ((float)y + 0.5f) * scale_y - 0.5f;
         const int iy = (int)std::floor(fy);
         for (int x = 0; x < out_w; x++)
@@ -195,6 +198,7 @@ ncnn::Mat make_pixel_values_from_image(const std::string& image_path)
     ncnn::Mat pixel_values(3 * patch * patch, grid * grid);
     for (int gh = 0; gh < grid; gh++)
     {
+        // 每一行是一个 14x14 patch，按 C/H/W 展平成 588 维，供 vision embedding 使用。
         for (int gw = 0; gw < grid; gw++)
         {
             float* row = pixel_values.row(gh * grid + gw);
@@ -228,6 +232,7 @@ void make_vision_rope(ncnn::Mat& rope_cos, ncnn::Mat& rope_sin)
     rope_sin = ncnn::Mat(head_dim, seq);
     for (int h = 0; h < grid; h++)
     {
+        // 视觉 RoPE 同时编码 patch 的二维坐标：前半维用 h，后半维用 w。
         for (int w = 0; w < grid; w++)
         {
             float* cr = rope_cos.row(h * grid + w);

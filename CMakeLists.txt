@@ -45,7 +45,10 @@ endif()
 
 function(add_penguinvl_ncnn_tool target)
     add_executable(${target} ${ARGN})
-    target_include_directories(${target} PRIVATE "${PENGUINVL_NCNN_ROOT}/include/ncnn")
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${PENGUINVL_NCNN_ROOT}/include/ncnn"
+    )
     target_link_directories(${target} PRIVATE "${PENGUINVL_NCNN_ROOT}/lib")
     target_link_libraries(${target} PRIVATE ${PENGUINVL_NCNN_COMMON_LIBS})
     if(WIN32)
@@ -57,15 +60,12 @@ function(add_penguinvl_ncnn_tool target)
 endfunction()
 
 add_penguinvl_ncnn_tool(penguinvl
-    src/penguinvl.cpp
-    src/cli.cpp
-    src/image_processor.cpp
-    src/prompt.cpp
-    src/inference/penguinvl_pipeline.cpp
+    src/app/main.cpp
+    src/app/cli.cpp
+    src/core/image_processor.cpp
+    src/core/prompt_builder.cpp
+    src/core/qwen_tokenizer.cpp
+    src/runtime/vision_encoder.cpp
+    src/runtime/text_decoder.cpp
 )
 target_link_libraries(penguinvl PRIVATE ZLIB::ZLIB)
-add_penguinvl_ncnn_tool(penguinvl_npy_runtime src/inference/penguinvl_npy_runtime.cpp)
-add_penguinvl_ncnn_tool(penguinvl_vision_runtime src/inference/penguinvl_vision_runtime.cpp)
-
-add_penguinvl_ncnn_tool(penguinvl_llm_layer_probe tools/cpp/penguinvl_llm_layer_probe.cpp)
-add_penguinvl_ncnn_tool(ncnn_one_input_probe tools/cpp/ncnn_one_input_probe.cpp)

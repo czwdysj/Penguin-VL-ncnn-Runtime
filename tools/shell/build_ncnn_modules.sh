@@ -3,7 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-NCNNOPT="$ROOT/third_party/ncnn-20260526-ubuntu-2404/bin/ncnnoptimize"
+NCNN_ROOT="${NCNN_ROOT:-$ROOT/third_party/ncnn-20260526-ubuntu-2404}"
+NCNNOPT="${NCNNOPT:-$NCNN_ROOT/bin/ncnnoptimize}"
 INTERMEDIATES="$ROOT/runtime_inputs/penguinvl_ncnn_icon"
 
 cd "$ROOT"

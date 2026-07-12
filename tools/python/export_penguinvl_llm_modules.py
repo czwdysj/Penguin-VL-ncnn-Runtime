@@ -18,7 +18,7 @@ from export_pnnx_modules import sanitize_torchscript_type_names
 from run_torch_reference import DEFAULT_MODEL_ID, resolve_torch_dtype
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_RUNTIME_DIR = REPO_ROOT / "runtime_inputs" / "penguinvl_ncnn_icon"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "models" / "pnnx" / "penguinvl_2b" / "llm"
 
@@ -35,6 +35,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--max-new-tokens", type=int, default=6)
+    parser.add_argument("--seq-len", type=int, default=0, help="Override exported LLM sequence length. Use 1 for KV-cache decode graphs.")
+    parser.add_argument("--attention-impl", choices=["explicit", "sdpa"], default="explicit")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--dtype", choices=["float32", "float16", "bfloat16"], default="bfloat16")
     return parser.parse_args()
@@ -72,9 +74,10 @@ class PenguinTextEmbedWrapper(torch.nn.Module):
 
 
 class PenguinTextLayerWrapper(torch.nn.Module):
-    def __init__(self, layer: torch.nn.Module):
+    def __init__(self, layer: torch.nn.Module, attention_impl: str = "explicit"):
         super().__init__()
         self.layer = layer
+        self.attention_impl = attention_impl
         self.num_key_value_groups = layer.self_attn.num_key_value_groups
         self.head_dim = layer.self_attn.head_dim
         self.scaling = layer.self_attn.scaling
@@ -97,10 +100,20 @@ class PenguinTextLayerWrapper(torch.nn.Module):
         key_states = repeat_kv(key_states, self.num_key_value_groups)
         value_states = repeat_kv(value_states, self.num_key_value_groups)
 
-        attn_weights = torch.matmul(query_states, key_states.transpose(-2, -1)) * self.scaling
-        attn_weights = attn_weights + causal_mask.unsqueeze(0).unsqueeze(0)
-        attn_weights = F.softmax(attn_weights.float(), dim=-1).to(query_states.dtype)
-        attn_output = torch.matmul(attn_weights, value_states)
+        if self.attention_impl == "sdpa":
+            attn_output = F.scaled_dot_product_attention(
+                query_states,
+                key_states,
+                value_states,
+                attn_mask=causal_mask.unsqueeze(0).unsqueeze(0),
+                dropout_p=0.0,
+                is_causal=False,
+            )
+        else:
+            attn_weights = torch.matmul(query_states, key_states.transpose(-2, -1)) * self.scaling
+            attn_weights = attn_weights + causal_mask.unsqueeze(0).unsqueeze(0)
+            attn_weights = F.softmax(attn_weights.float(), dim=-1).to(query_states.dtype)
+            attn_output = torch.matmul(attn_weights, value_states)
         attn_output = attn_output.transpose(1, 2).reshape(*input_shape, -1).contiguous()
         hidden_states = residual + self.layer.self_attn.o_proj(attn_output)
 
@@ -156,10 +169,29 @@ def load_model(args: argparse.Namespace) -> torch.nn.Module:
 
 
 def build_examples(model: torch.nn.Module, args: argparse.Namespace) -> dict[str, torch.Tensor]:
+    if args.seq_len > 0:
+        seq_len = int(args.seq_len)
+        hidden_size = int(model.config.hidden_size)
+        # KV prefill/decode graphs only need stable shapes. Using synthetic
+        # hidden states makes conversion independent of local .npy fixtures.
+        embeds = torch.zeros((1, seq_len, hidden_size), dtype=torch.float32, device=args.device)
+        rope_cos, rope_sin = make_rope(seq_len, model.config.head_dim, float(model.config.rope_theta), args.device)
+        causal_mask = make_causal_mask(seq_len, args.device)
+        return {
+            "input_ids": torch.zeros((1, seq_len), dtype=torch.long, device=args.device),
+            "embeds": embeds,
+            "rope_cos": rope_cos,
+            "rope_sin": rope_sin,
+            "causal_mask": causal_mask,
+        }
+
     input_ids = torch.from_numpy(np.load(args.runtime_dir / "input_ids.npy")).long().to(args.device)
     projected = torch.from_numpy(np.load(args.runtime_dir / "projected_image_features.npy")).float().to(args.device)
     image_positions = torch.from_numpy(np.load(args.runtime_dir / "image_token_positions.npy")).long().to(args.device)
-    seq_len = int(input_ids.shape[1] + args.max_new_tokens)
+    seq_len = int(args.seq_len) if args.seq_len > 0 else int(input_ids.shape[1] + args.max_new_tokens)
+    if seq_len < int(input_ids.shape[1]):
+        input_ids = input_ids[:, :seq_len]
+        image_positions = image_positions[image_positions < seq_len]
 
     padded_ids = torch.zeros((1, seq_len), dtype=torch.long, device=args.device)
     padded_ids[:, : input_ids.shape[1]] = input_ids
@@ -169,7 +201,8 @@ def build_examples(model: torch.nn.Module, args: argparse.Namespace) -> dict[str
 
     with torch.inference_mode():
         embeds = model.get_model().embed_tokens(embed_ids).float()
-        embeds[0, image_positions] = projected
+        if image_positions.numel() > 0:
+            embeds[0, image_positions] = projected[: image_positions.numel()]
         rope_cos, rope_sin = make_rope(seq_len, model.config.head_dim, float(model.config.rope_theta), args.device)
         causal_mask = make_causal_mask(seq_len, args.device)
 
@@ -214,7 +247,7 @@ def export_one(model: torch.nn.Module, args: argparse.Namespace, module_name: st
         save_array(out_dir / f"layer{idx}_input_rope_cos.npy", examples["rope_cos"])
         save_array(out_dir / f"layer{idx}_input_rope_sin.npy", examples["rope_sin"])
         save_array(out_dir / f"layer{idx}_input_causal_mask.npy", examples["causal_mask"])
-        wrapper = PenguinTextLayerWrapper(text_model.layers[idx])
+        wrapper = PenguinTextLayerWrapper(text_model.layers[idx], args.attention_impl)
         return trace_and_save(
             wrapper,
             (examples["embeds"], examples["rope_cos"], examples["rope_sin"], examples["causal_mask"]),
@@ -246,6 +279,7 @@ def main() -> None:
         "model_id": args.model_id,
         "dtype": args.dtype,
         "device": args.device,
+        "attention_impl": args.attention_impl,
         "seq_len": int(examples["embeds"].shape[1]),
         "modules": {},
     }

@@ -13,6 +13,7 @@
 
 struct LlmShape
 {
+    // 从 layer0 param 里推断出的固定上下文长度和 RoPE head_dim。
     int max_seq_len = 0;
     int head_dim = 0;
 };
@@ -20,6 +21,23 @@ struct LlmShape
 static bool file_exists(const std::string& path)
 {
     return std::filesystem::exists(std::filesystem::u8path(path));
+}
+
+static long long available_memory_bytes()
+{
+#if defined(_WIN32)
+    return -1;
+#else
+    std::ifstream in("/proc/meminfo");
+    std::string key;
+    long long value_kb = 0;
+    std::string unit;
+    while (in >> key >> value_kb >> unit)
+    {
+        if (key == "MemAvailable:") return value_kb * 1024ll;
+    }
+    return -1;
+#endif
 }
 
 static int count_numbered_files(const std::string& pattern_prefix, const std::string& pattern_suffix)
@@ -51,6 +69,7 @@ static int parse_param_int(const std::string& line, const std::string& key)
 
 static LlmShape parse_llm_shape_from_layer0(const std::string& param_path)
 {
+    // 当前 pnnx 导出的 layer 在 Reshape 参数里保留了 seq_len/head_dim。
     std::ifstream in(param_path);
     if (!in) throw std::runtime_error("failed to open " + param_path);
 
@@ -68,6 +87,7 @@ static LlmShape parse_llm_shape_from_layer0(const std::string& param_path)
 
 static void configure_net(ncnn::Net& net, int threads)
 {
+    // 为了和 PyTorch reference 对齐，正式 full 路径禁用 packing/fp16/bf16/int8。
     net.opt.num_threads = threads;
     net.opt.use_vulkan_compute = false;
     net.opt.use_fp16_packed = false;
@@ -99,6 +119,7 @@ static ncnn::Mat squeeze_single_channel(const ncnn::Mat& mat)
 
 static ncnn::Mat run_one(ncnn::Net& net, const ncnn::Mat& in0, const char* output = "out0")
 {
+    // 约定单输入单输出 ncnn 子图的输入名为 in0，输出名默认为 out0。
     ncnn::Extractor ex = net.create_extractor();
     if (ex.input("in0", in0) != 0) throw std::runtime_error("input in0 failed");
     ncnn::Mat out;
@@ -165,6 +186,7 @@ static ncnn::Mat make_text_rope_sin(int seq_len, int head_dim, float theta)
 
 static ncnn::Mat make_causal_mask(int seq_len)
 {
+    // full-context decoder 使用标准 causal mask，禁止当前位置看未来 token。
     ncnn::Mat mask(seq_len, seq_len);
     for (int i = 0; i < seq_len; i++)
     {

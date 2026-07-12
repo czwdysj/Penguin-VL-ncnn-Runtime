@@ -362,6 +362,29 @@ def load_tensor(path: Path, device: str, dtype: torch.dtype | None = None) -> to
     return tensor.to(device)
 
 
+def load_or_create_vision_inputs(
+    intermediates_dir: Path,
+    device: str,
+    dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    pixel_path = intermediates_dir / "pixel_values.npy"
+    grid_path = intermediates_dir / "grid_sizes.npy"
+    merge_path = intermediates_dir / "merge_sizes.npy"
+    if pixel_path.exists() and grid_path.exists() and merge_path.exists():
+        return (
+            load_tensor(pixel_path, device, dtype),
+            load_tensor(grid_path, device),
+            load_tensor(merge_path, device),
+        )
+
+    # The current runtime contract is one 252x252 RGB image split into
+    # 18x18 patches of 14x14 pixels. Values do not affect traced weights.
+    pixel_values = torch.zeros((324, 588), dtype=dtype, device=device)
+    grid_sizes = torch.tensor([[1, 18, 18]], dtype=torch.long, device=device)
+    merge_sizes = torch.tensor([1], dtype=torch.long, device=device)
+    return pixel_values, grid_sizes, merge_sizes
+
+
 def save_array(path: Path, value: torch.Tensor) -> dict[str, Any]:
     arr = value.detach().float().cpu().numpy() if value.is_floating_point() else value.detach().cpu().numpy()
     np.save(path, arr)
@@ -389,7 +412,12 @@ def export_projector(args: argparse.Namespace, out_dir: Path) -> dict[str, Any]:
 
     # Trace the projector in float32 on CPU.  It is a small Linear/GELU/Linear
     # module, and float32 keeps pnnx/ncnn conversion straightforward.
-    example = load_tensor(args.intermediates_dir / "vision_features.npy", "cpu", torch.float32)
+    reference = args.intermediates_dir / "vision_features.npy"
+    example = (
+        load_tensor(reference, "cpu", torch.float32)
+        if reference.exists()
+        else torch.zeros((324, 1024), dtype=torch.float32)
+    )
 
     with torch.inference_mode():
         traced = torch.jit.trace(module, example, strict=False)
@@ -415,9 +443,9 @@ def export_vision_encoder(model: torch.nn.Module, args: argparse.Namespace, out_
     type_aliases = sanitize_torchscript_type_names(module)
 
     model_dtype = next(module.parameters()).dtype
-    pixel_values = load_tensor(args.intermediates_dir / "pixel_values.npy", args.device, model_dtype)
-    grid_sizes = load_tensor(args.intermediates_dir / "grid_sizes.npy", args.device)
-    merge_sizes = load_tensor(args.intermediates_dir / "merge_sizes.npy", args.device)
+    pixel_values, grid_sizes, merge_sizes = load_or_create_vision_inputs(
+        args.intermediates_dir, args.device, model_dtype
+    )
 
     with torch.inference_mode():
         traced = torch.jit.trace(module, (pixel_values, grid_sizes, merge_sizes), strict=False)
@@ -467,9 +495,9 @@ def export_fixed_vision_encoder(model: torch.nn.Module, args: argparse.Namespace
     vision_encoder = model.get_model().get_vision_encoder()
     model_dtype = next(vision_encoder.parameters()).dtype
 
-    pixel_values = load_tensor(args.intermediates_dir / "pixel_values.npy", args.device, model_dtype)
-    grid_sizes = load_tensor(args.intermediates_dir / "grid_sizes.npy", args.device)
-    merge_sizes = load_tensor(args.intermediates_dir / "merge_sizes.npy", args.device)
+    pixel_values, grid_sizes, merge_sizes = load_or_create_vision_inputs(
+        args.intermediates_dir, args.device, model_dtype
+    )
     position_cos, position_sin, cu_seqlens = build_fixed_position_data(
         vision_encoder,
         grid_sizes,
@@ -510,9 +538,9 @@ def export_runtime_vision_encoder(model: torch.nn.Module, args: argparse.Namespa
     vision_encoder = model.get_model().get_vision_encoder()
     model_dtype = next(vision_encoder.parameters()).dtype
 
-    pixel_values = load_tensor(args.intermediates_dir / "pixel_values.npy", args.device, model_dtype)
-    grid_sizes = load_tensor(args.intermediates_dir / "grid_sizes.npy", args.device)
-    merge_sizes = load_tensor(args.intermediates_dir / "merge_sizes.npy", args.device)
+    pixel_values, grid_sizes, merge_sizes = load_or_create_vision_inputs(
+        args.intermediates_dir, args.device, model_dtype
+    )
     position_cos, position_sin, _ = build_fixed_position_data(
         vision_encoder,
         grid_sizes,
@@ -553,9 +581,9 @@ def export_runtime_vision_encoder(model: torch.nn.Module, args: argparse.Namespa
 def export_split_vision_module(model: torch.nn.Module, args: argparse.Namespace, out_dir: Path) -> dict[str, Any]:
     vision_encoder = model.get_model().get_vision_encoder()
     model_dtype = next(vision_encoder.parameters()).dtype
-    pixel_values = load_tensor(args.intermediates_dir / "pixel_values.npy", args.device, model_dtype)
-    grid_sizes = load_tensor(args.intermediates_dir / "grid_sizes.npy", args.device)
-    merge_sizes = load_tensor(args.intermediates_dir / "merge_sizes.npy", args.device)
+    pixel_values, grid_sizes, merge_sizes = load_or_create_vision_inputs(
+        args.intermediates_dir, args.device, model_dtype
+    )
     position_cos, position_sin, _ = build_fixed_position_data(
         vision_encoder,
         grid_sizes,

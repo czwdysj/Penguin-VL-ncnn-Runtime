@@ -1,6 +1,5 @@
 // 文件用途：实现 Penguin-VL ncnn 命令行参数解析。
 #include "cli.h"
-
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -20,6 +19,7 @@ CliOptions parse_cli(int argc, char** argv)
     for (int i = 1; i < argc; i++)
     {
         const std::string arg = argv[i];
+        // 所有带值参数都通过这个 helper 统一检查，避免漏报缺少参数值。
         auto require_value = [&](const char* name) -> std::string {
             if (i + 1 >= argc)
                 throw std::runtime_error(std::string("missing value for ") + name);
@@ -45,6 +45,7 @@ CliOptions parse_cli(int argc, char** argv)
             throw std::runtime_error("unknown argument: " + arg);
     }
 
+    // 入口层只做参数合法性检查，模型文件是否存在交给 runtime 报更具体的错误。
     if (opt.image_path.empty()) throw std::runtime_error("--image is required");
     if (opt.prompt.empty()) throw std::runtime_error("--prompt is required");
     if (opt.threads <= 0) throw std::runtime_error("--threads must be positive");
